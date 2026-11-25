@@ -605,6 +605,10 @@ class XtMdApi:
 
         self.inited = True
 
+        # 把网关 write_log 接到 compat，订阅分段计时能进 VeighNa「信息」
+        if hasattr(xtdata, "set_log_func"):
+            xtdata.set_log_func(self.gateway.write_log)
+
         self.gateway.write_log("行情接口连接成功")
         self.gateway.write_log(
             f"行情最大订阅数量：{self.max_subscription_count}"
@@ -960,11 +964,11 @@ class XtMdApi:
             self.gateway.on_event(EVENT_TICK_UNSUBSCRIBE, req)
 
     def close(self) -> None:
-        """关闭连接。
+        """关闭连接（关窗/进程退出）。
 
-        必须整包退订：逐只 ``unsubscribe_quote`` 在 UI 线程上跑，44 只×数十秒
-        会把点关闭后的界面卡死。本地状态先清；远端一次 ``unsubscribe_quotes``；
-        再停 keepalive，避免关窗后仍打 RPC。
+        本地状态先清；远端整包退订 fire-and-forget，不等待、不停 session.stop
+        （daemon 随进程死，服务端靠心跳/断管回收）。整包退订仍必要：逐只
+        ``unsubscribe_quote`` 在 UI 线程上会卡死界面。
         """
         with self.subscription_lock:
             seqs: list[int] = list({
@@ -977,7 +981,7 @@ class XtMdApi:
 
         t0: float = monotonic()
         self.gateway.write_log(
-            f"行情接口关闭：整包退订 {len(seqs)} 个订阅（最多等待 5s）"
+            f"行情接口关闭：整包退订 {len(seqs)} 个订阅"
         )
 
         def _remote_unsubscribe() -> None:
@@ -990,26 +994,12 @@ class XtMdApi:
                     except Exception:  # noqa: BLE001
                         pass
 
-        # 关窗在 UI 线程：远端退订若再堵管道，最多等 5s，超时仍继续停 session 退出
         if seqs:
-            worker = Thread(target=_remote_unsubscribe, name="xt-md-close-unsub", daemon=True)
-            worker.start()
-            worker.join(timeout=5.0)
-            if worker.is_alive():
-                self.gateway.write_log(
-                    "行情接口关闭：远端退订超时，放弃等待（服务端心跳会回收）"
-                )
+            # 进程退出：不等待退订完成
+            Thread(
+                target=_remote_unsubscribe, name="xt-md-close-unsub", daemon=True
+            ).start()
 
-        session = getattr(xtdata, "_quote_session", None)
-        if session is not None:
-            try:
-                session.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                xtdata._quote_session = None
-            except Exception:  # noqa: BLE001
-                pass
         self.gateway.write_log(
             f"行情接口关闭完成，耗时 {monotonic() - t0:.3f}s"
         )
