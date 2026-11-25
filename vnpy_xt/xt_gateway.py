@@ -855,7 +855,8 @@ class XtMdApi:
             if xt_symbol in self.subscription_ids:
                 self.subscribers.setdefault(xt_symbol, set()).add(subscriber)
                 self.gateway.write_log(
-                    f"行情订阅完成，当前订阅标的数量：{len(self.subscription_ids)}"
+                    f"行情订阅完成：{xt_symbol}（已存在），"
+                    f"当前订阅标的数量：{len(self.subscription_ids)}"
                 )
                 return
 
@@ -873,11 +874,13 @@ class XtMdApi:
             subscribers.add(subscriber)
 
             try:
+                t_sub: float = monotonic()
                 subscription_id: int = xtdata.subscribe_quote(
                     stock_code=xt_symbol,
                     period="tick",
                     callback=self.onMarketData
                 )
+                elapsed: float = monotonic() - t_sub
             except Exception as ex:  # noqa: BLE001 - 管道异常不能冒到调用方线程
                 subscribers.discard(subscriber)
                 if not subscribers:
@@ -900,7 +903,9 @@ class XtMdApi:
             self.subscription_ids[xt_symbol] = subscription_id
             self.subscribed.add(xt_symbol)
             self.gateway.write_log(
-                f"行情订阅完成，当前订阅标的数量：{len(self.subscription_ids)}"
+                f"行情订阅完成：{xt_symbol}，"
+                f"当前订阅标的数量：{len(self.subscription_ids)}，"
+                f"耗时 {elapsed:.3f}s"
             )
 
     def unsubscribe(self, req: SubscribeRequest) -> None:
@@ -955,15 +960,59 @@ class XtMdApi:
             self.gateway.on_event(EVENT_TICK_UNSUBSCRIBE, req)
 
     def close(self) -> None:
-        """关闭连接"""
-        with self.subscription_lock:
-            for subscription_id in self.subscription_ids.values():
-                xtdata.unsubscribe_quote(subscription_id)
+        """关闭连接。
 
+        必须整包退订：逐只 ``unsubscribe_quote`` 在 UI 线程上跑，44 只×数十秒
+        会把点关闭后的界面卡死。本地状态先清；远端一次 ``unsubscribe_quotes``；
+        再停 keepalive，避免关窗后仍打 RPC。
+        """
+        with self.subscription_lock:
+            seqs: list[int] = list({
+                int(sid) for sid in self.subscription_ids.values() if sid
+            })
             self.subscribed.clear()
             self.subscription_ids.clear()
             self.subscribers.clear()
             self.last_volume.clear()
+
+        t0: float = monotonic()
+        self.gateway.write_log(
+            f"行情接口关闭：整包退订 {len(seqs)} 个订阅（最多等待 5s）"
+        )
+
+        def _remote_unsubscribe() -> None:
+            if seqs and hasattr(xtdata, "unsubscribe_quotes"):
+                xtdata.unsubscribe_quotes(seqs)
+            else:
+                for subscription_id in seqs:
+                    try:
+                        xtdata.unsubscribe_quote(subscription_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        # 关窗在 UI 线程：远端退订若再堵管道，最多等 5s，超时仍继续停 session 退出
+        if seqs:
+            worker = Thread(target=_remote_unsubscribe, name="xt-md-close-unsub", daemon=True)
+            worker.start()
+            worker.join(timeout=5.0)
+            if worker.is_alive():
+                self.gateway.write_log(
+                    "行情接口关闭：远端退订超时，放弃等待（服务端心跳会回收）"
+                )
+
+        session = getattr(xtdata, "_quote_session", None)
+        if session is not None:
+            try:
+                session.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                xtdata._quote_session = None
+            except Exception:  # noqa: BLE001
+                pass
+        self.gateway.write_log(
+            f"行情接口关闭完成，耗时 {monotonic() - t0:.3f}s"
+        )
 
 
 class XtTdApi(XtQuantTraderCallback):
