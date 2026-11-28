@@ -24,12 +24,11 @@ INTERVAL_ADJUSTMENT_MAP: dict[Interval, timedelta] = {
     Interval.DAILY: timedelta()         # 日线无需进行调整
 }
 
-# 历史 K 线复权方式：none=不复权，front/back 为普通前/后复权，
+# 历史 K 线复权方式：none=不复权，front/back 为普通前/后复权（差额，同花顺「前复权」），
 # front_ratio/back_ratio 为等比前/后复权。
-# 默认等比前复权（front_ratio）：与 vnpy_xt 早期版本（00572ab / 38a1357）一致，
-# 桥的 API 文档也推荐它做回测——等比复权不会因配股增发产生价格跳变。
-# Tick 是逐笔真实成交价，不做复权（见 get_history_df）。
-DIVIDEND_TYPE: str = "front_ratio"
+# 默认普通前复权 front，与同花顺对齐。Tick 是逐笔真实成交价，不做复权；
+# 指数没有除权数据，也走 none（见 get_history_df）。
+DIVIDEND_TYPE: str = "front"
 
 EXCHANGE_VT2XT: dict[Exchange, str] = {
     Exchange.SSE: "SH",
@@ -380,7 +379,7 @@ def get_history_df(
     if exchange in (Exchange.SSE, Exchange.SZSE) and len(symbol) > 6:
         xt_symbol += "O"
 
-    # 复权方式：K 线默认等比前复权（DIVIDEND_TYPE）；Tick 与指数不做复权
+    # 复权方式：K 线默认普通前复权 front（DIVIDEND_TYPE）；Tick 与指数不做复权
     if dividend_type is None:
         no_adjust: bool = interval == Interval.TICK or is_index_symbol(symbol, exchange)
         dividend_type = "none" if no_adjust else DIVIDEND_TYPE

@@ -1,4 +1,4 @@
-"""验证：指数用 none 复权、股票仍用 front_ratio；空表会换 none 重试。
+"""验证：指数用 none 复权、股票用普通前复权 front；空表会换 none 重试。
 
 不连 QMT：把 ``vnpy_xt.xt_datafeed.xtdata`` 换成假对象，记录每次请求的
 ``dividend_type`` 并按复权方式返回空/有数据。
@@ -100,7 +100,7 @@ def test_index_query_uses_no_adjustment(monkeypatch) -> None:
 
 
 def test_stock_query_keeps_forward_adjustment(monkeypatch) -> None:
-    """股票仍按 front_ratio 取（与旧行为一致）。"""
+    """股票按普通前复权 front 取，与同花顺一致。"""
     fake = FakeXtData(only_none=False)
     monkeypatch.setattr(xt_datafeed, "xtdata", fake)
 
@@ -109,7 +109,8 @@ def test_stock_query_keeps_forward_adjustment(monkeypatch) -> None:
         make_req("600000", Exchange.SSE, Interval.DAILY), lambda msg: None
     )
 
-    assert fake.calls == [("600000.SH", "1d", xt_datafeed.DIVIDEND_TYPE)], fake.calls
+    assert xt_datafeed.DIVIDEND_TYPE == "front"
+    assert fake.calls == [("600000.SH", "1d", "front")], fake.calls
     assert fake.subscriptions == [False], fake.subscriptions
 
 
@@ -124,7 +125,5 @@ def test_empty_frame_retries_with_no_adjustment(monkeypatch) -> None:
     )
 
     assert bars, "换 none 之后应能取到"
-    assert [call[2] for call in fake.calls] == [xt_datafeed.DIVIDEND_TYPE, "none"], (
-        fake.calls
-    )
+    assert [call[2] for call in fake.calls] == ["front", "none"], fake.calls
     assert fake.subscriptions == [False, False], fake.subscriptions
