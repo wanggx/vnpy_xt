@@ -126,12 +126,19 @@ ORDERTYPE_VT2XT: dict[tuple, int] = {
     (Exchange.SSE, OrderType.LIMIT): xtconstant.FIX_PRICE,
     (Exchange.SZSE, OrderType.LIMIT): xtconstant.FIX_PRICE,
     (Exchange.BSE, OrderType.LIMIT): xtconstant.FIX_PRICE,
+    # 股票市价。沪市最优五档剩余撤销，深市最优五档剩余撤销，京市对手方最优。
+    (Exchange.SSE, OrderType.MARKET): xtconstant.MARKET_SH_CONVERT_5_CANCEL,
+    (Exchange.SZSE, OrderType.MARKET): xtconstant.MARKET_SZ_CONVERT_5_CANCEL,
+    (Exchange.BSE, OrderType.MARKET): xtconstant.MARKET_PEER_PRICE_FIRST,
 }
 # MiniQMT 限价回报实测为 50；大 QMT / xtquant_compat 透传 passorder 的
 # FIX_PRICE=11。缺省或无法识别时 on_stock_order 再按限价兜底，避免回报被丢。
 ORDERTYPE_XT2VT: dict[int, OrderType] = {
     50: OrderType.LIMIT,
     xtconstant.FIX_PRICE: OrderType.LIMIT,
+    xtconstant.MARKET_SH_CONVERT_5_CANCEL: OrderType.MARKET,
+    xtconstant.MARKET_SZ_CONVERT_5_CANCEL: OrderType.MARKET,
+    xtconstant.MARKET_PEER_PRICE_FIRST: OrderType.MARKET,
 }
 
 # 其他常量
@@ -1302,7 +1309,7 @@ class XtTdApi(XtQuantTraderCallback):
             self.gateway.write_log(f"不支持的合约{req.vt_symbol}")
             return ""
 
-        if req.type not in {OrderType.LIMIT}:
+        if req.type not in {OrderType.LIMIT, OrderType.MARKET}:
             self.gateway.write_log(f"不支持的委托类型: {req.type.value}")
             return ""
 
